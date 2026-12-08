@@ -6,7 +6,9 @@ import pandas as pd
 import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
 
-from scripts.reinforce import REINFORCE
+import torch
+
+from scripts.reinforce import PortfolioAgent
 
 
 def pv_grid(PV_df: pd.DataFrame, PVb_df: pd.DataFrame, episodes: int = 10):
@@ -82,6 +84,9 @@ def metrics_page(metrics: pd.DataFrame, config: dict):
         f"T (days): {config['T']}",
         f"Lookback: {config['lookback']}",
         f"Layers: {config['layers']}",
+        f"Test window seed: {config['seed']}",
+        f"Mean final value: policy {metrics['final_PV_agent'].mean():.4f}, "
+        f"equal weight {metrics['final_PV_bal'].mean():.4f}",
         f"Model: {config['model_path']}",
         f"Data path: {config['data_path']}",
     ]
@@ -91,6 +96,7 @@ def metrics_page(metrics: pd.DataFrame, config: dict):
     return fig
 
 
+@torch.no_grad()
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--layers", type=str, default="256,256,256")
@@ -99,9 +105,12 @@ def main():
     ap.add_argument("--model", type=str, default="models/policy_network.pt")
     ap.add_argument("--data_path", type=str, default="data/datasets")
     ap.add_argument("--episodes", type=int, default=10)
+    ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--out_pdf", type=str, default="reports/agent_report.pdf")
     ap.add_argument("--metrics_csv", type=str, default="reports/episode_metrics.csv")
     args = ap.parse_args()
+    if args.episodes < 1:
+        ap.error("--episodes must be positive")
 
     layers = [int(x) for x in args.layers.split(",")]
 
@@ -109,7 +118,7 @@ def main():
     os.makedirs(os.path.dirname(args.metrics_csv) or ".", exist_ok=True)
 
     # Load trained policy in predicting mode
-    agent = REINFORCE(
+    agent = PortfolioAgent(
         n_neurons=layers,
         T=args.T,
         learning_rate=1e-4,
@@ -118,15 +127,19 @@ def main():
         mode="predicting",
         model_path=args.model,
         device="cpu",
+        seed=args.seed,
     )
 
     # Roll episodes
     PVs, PVbs, all_actions = [], [], []
+    start_dates, end_dates = [], []
     for _ in range(args.episodes):
         states, actions, rewards, PV, PV_bal = agent.generate_episode(env_name="test")
         PVs.append(PV)
         PVbs.append(PV_bal)
         all_actions.append(actions)  # list of length T; each element is (n_assets,) array
+        start_dates.append(agent.env_test.dates[args.lookback].date())
+        end_dates.append(agent.env_test.dates[-1].date())
 
     PV_df = pd.DataFrame(PVs).T
     PVb_df = pd.DataFrame(PVbs).T
@@ -139,6 +152,8 @@ def main():
             "episode": np.arange(args.episodes),
             "final_PV_agent": final_agent,
             "final_PV_bal": final_bal,
+            "start_date": start_dates,
+            "end_date": end_dates,
         }
     )
     metrics["excess"] = metrics["final_PV_agent"] - metrics["final_PV_bal"]
@@ -152,6 +167,7 @@ def main():
         "episodes": args.episodes,
         "T": args.T,
         "lookback": args.lookback,
+        "seed": args.seed,
         "layers": layers,
         "model_path": args.model,
         "data_path": args.data_path,

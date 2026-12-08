@@ -1,6 +1,10 @@
 import random
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
+
+from scripts.data import read_returns
 
 
 class Env:
@@ -8,6 +12,7 @@ class Env:
     Minimal portfolio environment operating on DAILY SIMPLE RETURNS.
     Expects:
       data/datasets/train.csv
+      data/datasets/validation.csv
       data/datasets/test.csv
 
     The CSVs should have Date as index and one column per asset (daily returns).
@@ -20,13 +25,15 @@ class Env:
         yearly_return: float = 0.05,
         T: int = 252,
         lookback: int = 30,
+        returns: pd.DataFrame | None = None,
+        seed: int = 42,
     ):
-        if context == "train":
-            self.returns = pd.read_csv(f"{data_path}/train.csv", index_col=0, parse_dates=True)
-        elif context == "test":
-            self.returns = pd.read_csv(f"{data_path}/test.csv", index_col=0, parse_dates=True)
-        else:
-            raise ValueError("context must be 'train' or 'test'")
+        if context not in ("train", "validation", "test"):
+            raise ValueError("context must be train, validation, or test")
+        if T < 1 or lookback < 1:
+            raise ValueError("Episode length and lookback must be positive.")
+        self.returns = returns if returns is not None else read_returns(Path(data_path) / f"{context}.csv")
+        self.rng = random.Random(seed)
 
         # Drop rows where ALL assets are zero (full-market holiday)
         self.returns = self.returns[~(self.returns == 0).all(axis=1)]
@@ -38,6 +45,9 @@ class Env:
         self.T = T
         self.lookback = lookback
         self.history_len = self.returns.shape[0]
+        self.max_start = self.history_len - self.T - self.lookback
+        if self.max_start < 0 or not self.n_assets:
+            raise ValueError(f"{context} needs at least {self.T + self.lookback} usable return rows and one asset.")
 
         self.yearly_return = yearly_return
         self.target_return = yearly_return * (self.T / 252)
@@ -54,10 +64,11 @@ class Env:
 
         self.reset()
 
-    def reset(self):
+    def reset(self, start: int | None = None):
         """Reset environment to the start of a new episode."""
-        max_start = self.returns.shape[0] - self.T - self.lookback - 1
-        self.start = 0 if max_start <= 0 else int(random.uniform(0, max_start))
+        self.start = self.rng.randrange(self.max_start + 1) if start is None else start
+        if not 0 <= self.start <= self.max_start:
+            raise ValueError("Episode start is outside the available return history.")
         self.indices = np.arange(self.start, self.start + self.T + self.lookback)
 
         self.t = 0
@@ -93,10 +104,13 @@ class Env:
 
     def step_assets(self):
         """Advance to the next day's returns aligned with the lookback window."""
-        # Use the t-th step after the lookback window
-        assets = self.returns.loc[self.dates[self.lookback + self.t], self.assets_col].values
+        assets = self.current_returns()
         self.AV = self.AV * (1.0 + assets)
         return assets
+
+    def current_returns(self):
+        """Return the realised returns for the action about to be applied."""
+        return self.returns.iloc[self.start + self.lookback + self.t].to_numpy()
 
     def step_state(self, action):
         """Build next state from action (as prev weights) and latest lookback returns."""
