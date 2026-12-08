@@ -3,10 +3,12 @@ import argparse
 import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
+import torch
 
-from scripts.reinforce import REINFORCE
+from scripts.reinforce import PortfolioAgent
 
 
+@torch.no_grad()
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--layers", type=str, default="256,256,256")
@@ -15,11 +17,14 @@ def main():
     ap.add_argument("--model", type=str, default="models/policy_network.pt")
     ap.add_argument("--data_path", type=str, default="data/datasets")
     ap.add_argument("--episodes", type=int, default=10)
+    ap.add_argument("--seed", type=int, default=42)
     args = ap.parse_args()
+    if args.episodes < 1:
+        ap.error("--episodes must be positive")
 
     layers = [int(x) for x in args.layers.split(",")]
 
-    agent = REINFORCE(
+    agent = PortfolioAgent(
         n_neurons=layers,
         T=args.T,
         learning_rate=1e-4,
@@ -28,6 +33,7 @@ def main():
         mode="predicting",
         model_path=args.model,
         device="cpu",
+        seed=args.seed,
     )
 
     PVs, PVs_balanced = [], []
