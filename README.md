@@ -1,4 +1,4 @@
-# Learning portfolio weights from daily returns
+# Neural Portfolio Allocation from Daily Returns
 
 Can a learned long-only allocation improve on daily equal-weight rebalancing? This research prototype trains a small PyTorch network on daily returns and evaluates both policies on the same held-out market windows.
 
