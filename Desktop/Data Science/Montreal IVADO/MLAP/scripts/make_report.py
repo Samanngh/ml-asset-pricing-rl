@@ -84,7 +84,8 @@ def metrics_page(metrics: pd.DataFrame, config: dict):
         f"T (days): {config['T']}",
         f"Lookback: {config['lookback']}",
         f"Layers: {config['layers']}",
-        f"Test window seed: {config['seed']}",
+        f"Test windows: {config['window_mode']}",
+        f"Seed: {config['seed']}",
         f"Mean final value: policy {metrics['final_PV_agent'].mean():.4f}, "
         f"equal weight {metrics['final_PV_bal'].mean():.4f}",
         f"Model: {config['model_path']}",
@@ -105,6 +106,8 @@ def main():
     ap.add_argument("--model", type=str, default="models/policy_network.pt")
     ap.add_argument("--data_path", type=str, default="data/datasets")
     ap.add_argument("--episodes", type=int, default=10)
+    ap.add_argument("--window-mode", choices=("random", "non-overlapping"), default="random",
+                    help="Sample seeded starts or use consecutive disjoint return windows")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--out_pdf", type=str, default="reports/agent_report.pdf")
     ap.add_argument("--metrics_csv", type=str, default="reports/episode_metrics.csv")
@@ -133,8 +136,16 @@ def main():
     # Roll episodes
     PVs, PVbs, all_actions = [], [], []
     start_dates, end_dates = [], []
-    for _ in range(args.episodes):
-        states, actions, rewards, PV, PV_bal = agent.generate_episode(env_name="test")
+    if args.window_mode == "non-overlapping":
+        starts = list(range(0, agent.env_test.max_start + 1, args.T))[:args.episodes]
+        if len(starts) < args.episodes:
+            print(f"Evaluating {len(starts)} complete non-overlapping windows "
+                  f"(requested {args.episodes}).")
+    else:
+        starts = [None] * args.episodes
+    episodes = len(starts)
+    for start in starts:
+        _, actions, _, PV, PV_bal = agent.generate_episode(env_name="test", start=start)
         PVs.append(PV)
         PVbs.append(PV_bal)
         all_actions.append(actions)  # list of length T; each element is (n_assets,) array
@@ -149,7 +160,7 @@ def main():
     final_bal = PVb_df.iloc[-1].values
     metrics = pd.DataFrame(
         {
-            "episode": np.arange(args.episodes),
+            "episode": np.arange(episodes),
             "final_PV_agent": final_agent,
             "final_PV_bal": final_bal,
             "start_date": start_dates,
@@ -164,10 +175,11 @@ def main():
     med_idx = int(np.argsort(final_agent)[len(final_agent) // 2])
 
     config = {
-        "episodes": args.episodes,
+        "episodes": episodes,
         "T": args.T,
         "lookback": args.lookback,
         "seed": args.seed,
+        "window_mode": args.window_mode,
         "layers": layers,
         "model_path": args.model,
         "data_path": args.data_path,
@@ -176,7 +188,7 @@ def main():
     # Create PDF
     with PdfPages(args.out_pdf) as pdf:
         # Page 1: PV grid
-        fig1 = pv_grid(PV_df, PVb_df, episodes=args.episodes)
+        fig1 = pv_grid(PV_df, PVb_df, episodes=episodes)
         pdf.savefig(fig1, bbox_inches="tight")
         plt.close(fig1)
 

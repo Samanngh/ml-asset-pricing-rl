@@ -1,38 +1,59 @@
-# Learning portfolio allocations from daily asset returns
+# Learning portfolio weights from daily returns
 
-This research prototype asks whether a dynamic, long-only policy can improve on daily equal-weight rebalancing on the same future return windows. The policy maps past returns and previous weights to a portfolio using a neural network with softmax outputs. Training differentiates the realised log return for each allocation. See the [experiment code](Desktop/Data%20Science/Montreal%20IVADO/MLAP/scripts).
+Can a learned long-only allocation improve on daily equal-weight rebalancing? This research prototype trains a small PyTorch network on daily returns and evaluates both policies on the same held-out market windows.
 
-## Experimental design
+## Held-out market results
 
-- The downloader supports 16 equity index, currency and futures series and uses their common available history. The same pipeline takes user-supplied returns. Record the date range and keep the wide CSV to reproduce a particular data snapshot.
-- New datasets are divided chronologically into 60% train, 20% validation, and 20% test. Checkpoint selection uses final portfolio value on fixed validation windows. The report loads the selected weights and evaluates them on separate test windows.
-- Both policies start with equal capital and see the same realised returns. The benchmark rebalances to equal weights every day. The model's objective is a discounted average of realised log returns.
-- Test windows are seeded and can overlap. The prototype omits trading costs and slippage and treats market series as return proxies. These assumptions matter when interpreting any advantage over the benchmark.
+The learned policy finished ahead in **3 of 8** non-overlapping 90-session test windows on five US industry portfolios. Each window starts from wealth of 1.
 
-## Run the experiment
+| Mean terminal wealth | Learned policy | Equal weight |
+| --- | ---: | ---: |
+| Eight held-out windows | 1.03948 | 1.03997 |
 
-Use Python 3.10 or newer. Run from the project subdirectory inside the repository.
+The learned policy averaged **4.9 basis points less** terminal wealth per window. This is a descriptive comparison from one data snapshot and one training seed. The eight evaluated windows span February 2022 through December 2024. [Window-level results](results/industry_test_windows.csv)
+
+## Run the offline demo
+
+Run these commands from the repository root with Python 3.10 or newer.
 
 ```bash
-git clone https://github.com/Samanngh/ml-asset-pricing-rl.git
-cd 'ml-asset-pricing-rl/Desktop/Data Science/Montreal IVADO/MLAP'
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-
-python -m scripts.fetch_daily_returns_yf --start 2010-01-01 --end 2025-01-01
-python -m scripts.train_policy --seed 42 --layers 64,64,32 --iters 25 --n_traj 4
-python -m scripts.make_report --seed 42 --layers 64,64,32 --episodes 10
+python run_demo.py
 ```
 
-For an offline run, pass `--input-csv path/to/returns.csv` to the first command. Supply a first column of dates, followed by one column of daily simple returns per asset. Training can also read an existing `train.csv` and `validation.csv` in `data/datasets/`. With an older `train.csv` and `test.csv` pair, training takes the final 20% of `train.csv` as validation. Each split needs enough usable rows for the selected lookback and episode length. Use matching layer sizes, lookback, and asset column order at training and evaluation.
+The demo generates synthetic returns and runs the same data preparation, training, and reporting scripts used for the market experiment. It writes a PDF report, a window-level CSV, and the training log under `demo-output/`. The synthetic run is a check of the pipeline.
 
-The report writes `reports/agent_report.pdf` and `reports/episode_metrics.csv`. The CSV includes the dates, final wealth for each policy and the difference for each test window. The training log reports the objective and validation metrics. The PDF already in the repository records an earlier run. Generate a fresh report to evaluate the current implementation.
+## Model and evaluation
 
-## Example using an offline market dataset
+- **Policy.** A feed-forward network takes the last 30 daily return vectors and the previous target weights. A softmax layer maps its outputs to long-only weights that sum to one.
+- **Objective.** The training loop differentiates the discounted mean of realized log returns, $\log(1+w_t^\top r_t)$, through each allocation. The previous target weights are detached before they enter the next state, so gradients act through each day's allocation.
+- **Data split.** The 2010–2024 series is split chronologically into 60% training, 20% validation, and 20% testing. The training loop selects a checkpoint by mean terminal wealth on fixed validation windows. The final evaluation uses only the test split.
+- **Benchmark.** Both strategies see the same returns and rebalance daily. The backtest excludes transaction costs and slippage, and it uses industry portfolios as asset proxies.
 
-The example uses the [five value-weighted US industry portfolios](https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library/det_5_ind_port.html) from the Kenneth R. French Data Library. In the daily CSV, use the first table, `Average Value Weighted Returns -- Daily`, and keep dates from January 2010 through December 2024. Convert dates to `YYYY-MM-DD`, exclude observations with missing-value codes, and divide each reported percentage return by 100. Use this input with `--input-csv` and run the training and reporting commands above.
+## Reproduce the market comparison
 
-With seed 42, the test split ran from 30 December 2021 to 31 December 2024. Across ten sampled 90-session windows, mean terminal wealth was 1.0675 for the learned policy and 1.0681 for equal weights, from a starting value of 1. The policy finished ahead in four windows. The windows can overlap, so this run is a descriptive comparison.
+The market run uses the five daily US industry series from the Kenneth R. French Data Library. It uses the value-weighted table in the October 2026 CRSP snapshot, PyTorch 2.6.0 on CPU, and seed 42. The downloadable file can be revised over time. [Data source](https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/data_library/det_5_ind_port.html)
+
+After installing the dependencies above, run these commands from the repository root.
+
+```bash
+cd 'Desktop/Data Science/Montreal IVADO/MLAP'
+mkdir -p data
+curl -fL https://mba.tuck.dartmouth.edu/pages/faculty/ken.french/ftp/5_Industry_Portfolios_Daily_CSV.zip \
+  -o data/5_Industry_Portfolios_Daily_CSV.zip
+python -m scripts.prepare_industry_returns data/5_Industry_Portfolios_Daily_CSV.zip
+python -m scripts.train_policy --data_path data/industry --seed 42 \
+  --layers 64,64,32 --iters 25 --n_traj 4
+python -m scripts.make_report --data_path data/industry --seed 42 \
+  --layers 64,64,32 --episodes 8 --window-mode non-overlapping
+```
+
+The report writes `reports/agent_report.pdf` and `reports/episode_metrics.csv`. With `--window-mode non-overlapping`, the report starts at the first test session after the lookback period, advances by one full episode, and uses complete windows. The existing seeded sampling mode is available with `--window-mode random`.
+
+For other assets, run `python -m scripts.fetch_daily_returns_yf --start 2010-01-01 --end 2025-01-01`, or pass `--input-csv path/to/returns.csv` to use your own data. Provide dates in the first column and daily simple returns in the remaining columns. Keep the same asset order, lookback, and network sizes in training and evaluation. A legacy two-file dataset uses the final 20% of its training file for validation.
 
 From the project subdirectory, run the regression checks with `python -m unittest discover -s tests -v`.
+
+[Experiment code](Desktop/Data%20Science/Montreal%20IVADO/MLAP/scripts) · [Earlier project report](Desktop/Data%20Science/Montreal%20IVADO/MLAP/Asset%20Allocation%20using%20reinforcement%20learning.pdf)
